@@ -1,4 +1,4 @@
-const CACHE_NAME = "flixivo-shell-v25";
+const CACHE_NAME = "flixivo-shell-v26";
 const SHELL_FILES = [
   "/",
   "/movies.html",

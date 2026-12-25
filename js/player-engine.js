@@ -20,6 +20,7 @@
   const STORAGE_AUTONEXT = "fx_autonext";
   const STORAGE_FORCE_AVC = "fx_force_avc";
   const STORAGE_WORKING_ONLY = "fx_working_only";
+  const STORAGE_STRICT_NOPOPUP = "fx_strict_nopopup";
 
   // 5-minute client-side metadata health cache keyed by "movie:id" or "tv:id:s:e"
   const healthCache = new Map();
@@ -42,6 +43,8 @@
     forceAvc: localStorage.getItem(STORAGE_FORCE_AVC) === "1",
     autoNextEnabled: localStorage.getItem(STORAGE_AUTONEXT) !== "0",
     workingOnly: localStorage.getItem(STORAGE_WORKING_ONLY) !== "0",
+    strictNoPopup: localStorage.getItem(STORAGE_STRICT_NOPOPUP) === "1",
+    embedActive: false,
     hevcSafe: true,
     sessionToken: 0,
     userPickedManually: false,
@@ -73,6 +76,7 @@
     nextServerBtn: document.getElementById("next-server-btn"),
     pipBtn: document.getElementById("pip-btn"),
     codecFixBtn: document.getElementById("codec-fix-btn"),
+    noPopupBtn: document.getElementById("nopopup-btn"),
     autoNextToggle: document.getElementById("autonext-toggle"),
     autoNextOverlay: document.getElementById("autonext-overlay"),
     autoNextThumb: document.getElementById("autonext-thumb"),
@@ -158,6 +162,12 @@
     if (!dom.codecFixBtn) return;
     dom.codecFixBtn.classList.toggle("active", state.forceAvc);
     dom.codecFixBtn.textContent = state.forceAvc ? "✓ H.264 Forced" : "Force H.264";
+  }
+
+  function syncNoPopupButtonUI() {
+    if (!dom.noPopupBtn) return;
+    dom.noPopupBtn.classList.toggle("active", state.strictNoPopup);
+    dom.noPopupBtn.textContent = state.strictNoPopup ? "✓ No-Popup ON" : "No-Popup Mode";
   }
 
   function isAppleNativeHlsPreferred(videoEl) {
@@ -828,13 +838,20 @@
       state.art = null;
     }
     state.nativeVideo = null;
+    state.embedActive = false;
+    if (dom.noPopupBtn) dom.noPopupBtn.style.display = "none";
     if (dom.mount) dom.mount.innerHTML = "";
     syncPipButton();
   }
 
   function mountEmbedCandidate(cand, token) {
     const { url, sandbox = false } = cand.resolved;
+    state.embedActive = true;
     if (dom.codecFixBtn) dom.codecFixBtn.style.display = "none";
+    if (dom.noPopupBtn) {
+      dom.noPopupBtn.style.display = "inline-flex";
+      syncNoPopupButtonUI();
+    }
     syncPipButton();
 
     const frame = document.createElement("iframe");
@@ -846,7 +863,7 @@
     frame.setAttribute("mozallowfullscreen", "");
     frame.allow = "autoplay; fullscreen; encrypted-media; picture-in-picture";
     frame.referrerPolicy = "no-referrer";
-    if (sandbox) {
+    if (sandbox || state.strictNoPopup) {
       frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-presentation");
     }
 
@@ -925,6 +942,8 @@
   }
 
   async function mountDirectCandidate(cand, token) {
+    state.embedActive = false;
+    if (dom.noPopupBtn) dom.noPopupBtn.style.display = "none";
     if (dom.codecFixBtn) dom.codecFixBtn.style.display = "inline-flex";
 
     try {
@@ -1261,7 +1280,29 @@
     });
   }
 
-  window.addEventListener("beforeunload", () => reportProgress(false));
+  if (dom.noPopupBtn) {
+    syncNoPopupButtonUI();
+    dom.noPopupBtn.addEventListener("click", () => {
+      state.strictNoPopup = !state.strictNoPopup;
+      localStorage.setItem(STORAGE_STRICT_NOPOPUP, state.strictNoPopup ? "1" : "0");
+      syncNoPopupButtonUI();
+      notifyToast(
+        state.strictNoPopup
+          ? "No-Popup Mode ON (sandbox active — turn off if server blocks it)"
+          : "No-Popup Mode OFF"
+      );
+      const current = state.candidates.find((c) => c.adapter.id === state.activeId);
+      if (current) mountCandidate(current, state.sessionToken);
+    });
+  }
+
+  window.addEventListener("beforeunload", (e) => {
+    reportProgress(false);
+    if (state.embedActive) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
 
   window.FlixivoPlayer = {
     async open(ctx, callbacks = {}) {
