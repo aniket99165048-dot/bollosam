@@ -1,8 +1,8 @@
 // api/resolve.js
-// Backend Direct HLS (.m3u8) Aggregator & Live Source Verifier for Flixivo
-// Configure 1 or more free extractor endpoints in Vercel Environment Variables:
-//   PROVIDER_1_URL, PROVIDER_2_URL, PROVIDER_3_URL, ... or STREAM_PROVIDERS (comma-separated)
-// Optional: HLS_PROXY_BASE (e.g. your Cloudflare Worker URL) to offload video bandwidth from Vercel.
+// Flixivo Direct HLS (.m3u8) Aggregator & Live Source Checker (OMSS / MediaMash)
+// Override backend anytime in Vercel Environment Variables via OMSS_API_URL.
+
+const DEFAULT_OMSS_URL = "https://backend-96in.onrender.com";
 
 function getConfiguredProviders() {
   const list = [];
@@ -19,7 +19,7 @@ function getConfiguredProviders() {
   return list;
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
+async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -29,74 +29,83 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
   }
 }
 
-function buildProviderEndpoint(base, { type, id, s, e }) {
-  if (base.includes("{id}")) {
-    return base
-      .replace(/\{type\}/g, encodeURIComponent(type))
-      .replace(/\{id\}/g, encodeURIComponent(id))
-      .replace(/\{s\}/g, encodeURIComponent(s || "1"))
-      .replace(/\{e\}/g, encodeURIComponent(e || "1"));
+function toAbsoluteUrl(rawUrl, baseUrl) {
+  try {
+    return new URL(rawUrl, baseUrl).toString();
+  } catch (_) {
+    return "";
   }
-  return type === "tv"
-    ? `${base}/tv/${encodeURIComponent(id)}/${encodeURIComponent(s || "1")}/${encodeURIComponent(e || "1")}`
-    : `${base}/movie/${encodeURIComponent(id)}`;
 }
 
-function normalizeProviderResponse(data, providerIndex) {
+function normalizeOmssResponse(data, baseUrl) {
   const sources = [];
   const subtitles = [];
-  const defaultHeaders = (data && data.headers) || {};
-  const defaultReferer = defaultHeaders.Referer || defaultHeaders.referer || "";
-  const defaultOrigin = defaultHeaders.Origin || defaultHeaders.origin || "";
+  const cleanBase = baseUrl.replace(/\/+$/, "");
 
-  const rawList = []
-    .concat(Array.isArray(data?.sources) ? data.sources : [])
-    .concat(Array.isArray(data?.streams) ? data.streams : [])
-    .concat(
-      data?.stream?.playlist
-        ? [{ url: data.stream.playlist, quality: "Auto", headers: data.stream.headers }]
-        : []
-    )
-    .concat(data?.url ? [{ url: data.url, quality: data.quality || "Auto" }] : []);
+  for (const item of data?.sources || []) {
+    if (!item?.url || typeof item.url !== "string") continue;
 
-  for (const item of rawList) {
-    const streamUrl = item?.url || item?.file || item?.playlist;
-    if (!streamUrl || typeof streamUrl !== "string") continue;
-    const isHls =
-      item?.isM3U8 === true ||
-      item?.type === "hls" ||
-      streamUrl.toLowerCase().includes(".m3u8");
-    const isMp4 = item?.type === "mp4" || streamUrl.toLowerCase().includes(".mp4");
-    if (!isHls && !isMp4) continue;
+    // Filter out built-in test/example provider
+    const provId = String(item?.provider?.id || "").toLowerCase();
+    const provName = String(item?.provider?.name || "Direct HLS");
+    if (provId === "example" || provId === "sample-plugin" || /\bexample\b/i.test(provName)) {
+      continue;
+    }
 
-    const itemHeaders = item?.headers || {};
+    const absUrl = toAbsoluteUrl(item.url, cleanBase);
+    if (!absUrl) continue;
+
+    const quality = item?.quality || "Auto";
+    const audioLabel = item?.audioTracks?.[0]?.label;
+    const audioTag = audioLabel && !provName.includes(audioLabel) ? ` • ${audioLabel}` : "";
+    const isMp4 = item?.type === "mp4" || absUrl.toLowerCase().includes(".mp4");
+    const alreadyProxied =
+      item.url.startsWith("/") ||
+      absUrl.startsWith(`${cleanBase}/v1/proxy`) ||
+      absUrl.includes("/v1/proxy?");
+
     sources.push({
-      name:
-        item?.label ||
-        item?.name ||
-        `Direct ${providerIndex + 1}${item?.quality ? ` (${item.quality})` : ""}`,
-      quality: item?.quality || (isHls ? "Auto" : "HD"),
-      type: isHls ? "m3u8" : "mp4",
-      url: streamUrl,
-      referer: itemHeaders.Referer || itemHeaders.referer || defaultReferer,
-      origin: itemHeaders.Origin || itemHeaders.origin || defaultOrigin,
+      name: `${provName} (${quality}${audioTag})`,
+      quality,
+      type: isMp4 ? "mp4" : "m3u8",
+      url: absUrl,
+      referer: item?.headers?.Referer || item?.headers?.referer || "",
+      origin: item?.headers?.Origin || item?.headers?.origin || "",
+      alreadyProxied,
     });
   }
 
-  const rawSubs = []
-    .concat(Array.isArray(data?.subtitles) ? data.subtitles : [])
-    .concat(Array.isArray(data?.captions) ? data.captions : []);
-
-  for (const sub of rawSubs) {
-    const subUrl = sub?.url || sub?.file;
-    if (!subUrl || typeof subUrl !== "string") continue;
-    subtitles.push({
-      url: subUrl,
-      lang: sub?.lang || sub?.label || sub?.language || "English",
-    });
+  for (const sub of data?.subtitles || []) {
+    const rawSubUrl = sub?.url || sub?.file;
+    if (!rawSubUrl || typeof rawSubUrl !== "string") continue;
+    const absSub = toAbsoluteUrl(rawSubUrl, cleanBase);
+    if (absSub) {
+      subtitles.push({
+        url: absSub,
+        lang: sub.label || sub.language || sub.lang || "English",
+        alreadyProxied: absSub.startsWith(cleanBase),
+      });
+    }
   }
 
   return { sources, subtitles };
+}
+
+async function fetchFromOmss(baseUrl, { type, id, s, e }) {
+  const cleanBase = baseUrl.replace(/\/+$/, "");
+  const endpoint =
+    type === "tv"
+      ? `${cleanBase}/v1/tv/${encodeURIComponent(id)}/seasons/${encodeURIComponent(s)}/episodes/${encodeURIComponent(e)}`
+      : `${cleanBase}/v1/movies/${encodeURIComponent(id)}`;
+
+  const res = await fetchWithTimeout(
+    endpoint,
+    { headers: { Accept: "application/json", "User-Agent": "Flixivo-Resolver/2.0" } },
+    15000
+  );
+  if (!res.ok) return { sources: [], subtitles: [] };
+  const data = await res.json();
+  return normalizeOmssResponse(data, cleanBase);
 }
 
 async function verifyStream(candidate) {
@@ -106,13 +115,15 @@ async function verifyStream(candidate) {
       "User-Agent":
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     };
-    if (candidate.referer) headers.Referer = candidate.referer;
-    if (candidate.origin) headers.Origin = candidate.origin;
+    if (!candidate.alreadyProxied) {
+      if (candidate.referer) headers.Referer = candidate.referer;
+      if (candidate.origin) headers.Origin = candidate.origin;
+    }
 
     const res = await fetchWithTimeout(
       candidate.url,
       { method: candidate.type === "mp4" ? "HEAD" : "GET", headers },
-      4500
+      4000
     );
     if (!res.ok) return null;
 
@@ -138,63 +149,49 @@ module.exports = async (req, res) => {
   if (!id || !/^\d+$/.test(String(id))) {
     return res.status(400).json({ ok: false, error: "Valid TMDB id is required" });
   }
-  const cleanType = type === "tv" ? "tv" : "movie";
-  const providers = getConfiguredProviders();
-  const proxyBase = (process.env.HLS_PROXY_BASE || "/api/hls-proxy").replace(/\/+$/, "");
 
-  if (!providers.length) {
-    res.setHeader("Cache-Control", "no-store");
-    return res.status(200).json({
-      ok: false,
-      providersConfigured: 0,
-      checked: 0,
-      workingCount: 0,
-      proxyBase,
-      sources: [],
-      subtitles: [],
-      message: "No direct HLS providers configured yet (add PROVIDER_1_URL in Vercel Env Vars).",
-    });
-  }
+  const cleanType = type === "tv" ? "tv" : "movie";
+  const omssUrl = (process.env.OMSS_API_URL || DEFAULT_OMSS_URL).trim().replace(/\/+$/, "");
+  const extraProviders = getConfiguredProviders();
+  const proxyBase = (process.env.HLS_PROXY_BASE || "/api/hls-proxy").replace(/\/+$/, "");
 
   const candidates = [];
   const subtitles = [];
   const seenUrls = new Set();
 
-  await Promise.allSettled(
-    providers.map(async (base, idx) => {
-      try {
-        const endpoint = buildProviderEndpoint(base, { type: cleanType, id, s, e });
-        const r = await fetchWithTimeout(
-          endpoint,
-          { headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" } },
-          5500
-        );
-        if (!r.ok) return;
-        const data = await r.json();
-        const normalized = normalizeProviderResponse(data, idx);
-        for (const src of normalized.sources) {
-          if (!seenUrls.has(src.url)) {
-            seenUrls.add(src.url);
-            candidates.push(src);
-          }
-        }
-        for (const sub of normalized.subtitles) {
-          subtitles.push(sub);
-        }
-      } catch (_) {}
-    })
-  );
+  const addResult = (r) => {
+    for (const src of r.sources) {
+      if (!seenUrls.has(src.url)) {
+        seenUrls.add(src.url);
+        candidates.push(src);
+      }
+    }
+    for (const sub of r.subtitles) {
+      subtitles.push(sub);
+    }
+  };
 
-  // Live-verify every candidate stream concurrently and rank fastest working links first
-  const verified = (await Promise.all(candidates.map((c) => verifyStream(c))))
+  const tasks = [];
+  if (omssUrl) {
+    tasks.push(fetchFromOmss(omssUrl, { type: cleanType, id, s, e }).then(addResult));
+  }
+  for (const baseUrl of extraProviders) {
+    if (baseUrl !== omssUrl) {
+      tasks.push(fetchFromOmss(baseUrl, { type: cleanType, id, s, e }).then(addResult));
+    }
+  }
+
+  await Promise.allSettled(tasks);
+
+  const toCheck = candidates.slice(0, 10);
+  const verified = (await Promise.all(toCheck.map(verifyStream)))
     .filter(Boolean)
     .sort((a, b) => a.latency - b.latency);
 
   res.setHeader("Cache-Control", "s-maxage=300, stale-while-revalidate=600");
   return res.status(200).json({
     ok: verified.length > 0,
-    providersConfigured: providers.length,
-    checked: candidates.length,
+    checked: toCheck.length,
     workingCount: verified.length,
     proxyBase,
     sources: verified,

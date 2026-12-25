@@ -64,7 +64,9 @@
 
     activeIndex = index;
     const src = activeSources[index];
-    const streamUrl = buildProxiedUrl(src.url, src.referer || "", src.origin || "");
+    const streamUrl = src.alreadyProxied
+      ? src.url
+      : buildProxiedUrl(src.url, src.referer || "", src.origin || "");
 
     if (typeof window.Artplayer !== "function") {
       if (typeof opts.onAllFailed === "function") {
@@ -84,7 +86,7 @@
               { default: true, html: "Off", url: "" },
               ...activeSubtitles.map((sub) => ({
                 html: sub.lang || "Subtitle",
-                url: buildProxiedUrl(sub.url, src.referer || "", src.origin || ""),
+                url: sub.alreadyProxied ? sub.url : buildProxiedUrl(sub.url, src.referer || "", src.origin || ""),
               })),
             ],
             onSelect(item) {
@@ -254,7 +256,14 @@
         params.set("e", String(opts.episode || 1));
       }
 
-      const res = await fetch(`/api/resolve?${params.toString()}`);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 20000);
+      let res;
+      try {
+        res = await fetch(`/api/resolve?${params.toString()}`, { signal: controller.signal });
+      } finally {
+        clearTimeout(timeoutId);
+      }
       if (token !== mountToken) return;
 
       const data = await res.json();

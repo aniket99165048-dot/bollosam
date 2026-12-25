@@ -201,7 +201,8 @@
 
   // Smart Server Memory from localStorage ("hls" = ArtPlayer + HLS.js Direct Mode)
   let savedServerPref = localStorage.getItem("fx_server");
-  let currentPlayerMode = savedServerPref === null || savedServerPref === "hls" ? "hls" : "embed";
+  let preferredPlayerMode = savedServerPref === null || savedServerPref === "hls" ? "hls" : "embed";
+  let currentPlayerMode = preferredPlayerMode;
   let savedServerIdx = Number(savedServerPref || "0");
   let currentServerIndex =
     Number.isInteger(savedServerIdx) && savedServerIdx >= 0 && savedServerIdx < EMBED_SERVERS.length
@@ -1145,6 +1146,7 @@
   }
 
   function loadActiveSource() {
+    currentPlayerMode = preferredPlayerMode;
     if (currentPlayerMode === "hls" && customPlayerRoot && window.FlixivoCustomPlayer) {
       loadDirectHlsPlayer();
     } else {
@@ -1236,6 +1238,7 @@
       if (currentPlayerMode === "hls") hlsBtn.classList.add("active");
       hlsBtn.addEventListener("click", () => {
         preplayOverlay.classList.remove("show");
+        preferredPlayerMode = "hls";
         localStorage.setItem("fx_server", "hls");
         loadDirectHlsPlayer();
       });
@@ -1250,6 +1253,7 @@
       if (currentPlayerMode === "embed" && idx === currentServerIndex) btn.classList.add("active");
       btn.addEventListener("click", () => {
         preplayOverlay.classList.remove("show");
+        preferredPlayerMode = "embed";
         localStorage.setItem("fx_server", String(idx));
         loadServer(idx);
         showToast(`Switched to ${server.name}`);
