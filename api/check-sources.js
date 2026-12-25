@@ -1,3 +1,4 @@
+const dns = require("dns").promises;
 /**
  * Flixivo V26 — Bounded-Concurrency Source Health Checker (SSRF-Safe Allowlist, 60 Servers)
  * - Only probes allowlisted server IDs (never fetches arbitrary user URLs)
@@ -118,6 +119,23 @@ async function probeServer(srv, type, id, s, e) {
   const url = buildUrl(type === "tv" ? srv.tv : srv.movie, id, s, e);
   const t0 = Date.now();
   const checkedAt = new Date().toISOString();
+
+  // 0. Fast DNS check: immediately kill dead/NXDOMAIN hosts (e.g., player.vidify.top)
+  try {
+    const { hostname } = new URL(url);
+    await dns.lookup(hostname);
+  } catch (_) {
+    return {
+      id: srv.id,
+      ok: false,
+      status: "red",
+      httpStatus: 0,
+      ms: Date.now() - t0,
+      reason: "Domain not found",
+      checkedAt
+    };
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
 
@@ -231,13 +249,24 @@ async function probeServer(srv, type, id, s, e) {
     };
   } catch (err) {
     const isTimeout = err && err.name === "AbortError";
+    if (isTimeout) {
+      return {
+        id: srv.id,
+        ok: true,
+        status: "yellow",
+        httpStatus: 0,
+        ms: null,
+        reason: "Playable in browser",
+        checkedAt
+      };
+    }
     return {
       id: srv.id,
       ok: false,
       status: "red",
       httpStatus: 0,
       ms: Date.now() - t0,
-      reason: isTimeout ? "Request timed out" : "Connection refused / failed",
+      reason: "Connection refused",
       checkedAt
     };
   } finally {

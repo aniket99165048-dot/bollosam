@@ -571,16 +571,30 @@
     const activeCand = state.candidates.find((c) => c.adapter.id === state.activeId);
     const isDirect = activeCand && (activeCand.format === "direct-hls" || activeCand.format === "direct-mp4");
 
+    const workingTotal = green + yellow;
     if (isDirect) {
-      dom.statusPill.textContent = `✓ Ad-Free Direct · ${green + yellow}/${total}`;
+      dom.statusPill.textContent = `✓ Ad-Free Direct · ${workingTotal}`;
       dom.statusPill.className = "source-status-pill is-adfree";
-    } else if (green > 0) {
-      dom.statusPill.textContent = `● ${green + yellow} Working Servers`;
+    } else if (workingTotal > 0) {
+      dom.statusPill.textContent = `● ${workingTotal} Working Servers`;
       dom.statusPill.className = "source-status-pill";
     } else {
-      dom.statusPill.textContent = `${total} Sources`;
+      dom.statusPill.textContent = "Checking...";
       dom.statusPill.className = "source-status-pill";
     }
+  }
+
+  function assignSequentialNames(list) {
+    let idx = 0;
+    list.forEach((cand) => {
+      const isRed = state.failedIds.has(cand.adapter.id) || cand.status === "red";
+      if (!isRed && cand.format === "third-party-embed") {
+        idx += 1;
+        cand.displayName = `Server ${idx}`;
+      } else {
+        cand.displayName = cand.adapter.name;
+      }
+    });
   }
 
   function setActiveHeaderUI(cand, statusOverride) {
@@ -593,8 +607,11 @@
     }
     const st = statusOverride || cand.status || "yellow";
     dom.activeDot.className = `src-dot ${st}`;
-    const ping = typeof cand.latencyMs === "number" && cand.latencyMs < 9000 ? ` · ${cand.latencyMs}ms` : "";
-    dom.activeLabel.textContent = `${cand.adapter.name}${ping}`;
+    const ping =
+      st === "green" && typeof cand.latencyMs === "number" && cand.latencyMs > 0 && cand.latencyMs < 9000
+        ? ` · ${cand.latencyMs}ms`
+        : "";
+    dom.activeLabel.textContent = `${cand.displayName || cand.adapter.name}${ping}`;
     if (cand.format === "direct-hls") dom.activeBadge.textContent = "HLS";
     else if (cand.format === "direct-mp4") dom.activeBadge.textContent = "MP4";
     else dom.activeBadge.textContent = "EMBED";
@@ -606,12 +623,12 @@
     const groups = new Map();
 
     const displayList = sortCandidates(state.candidates, null);
-    const hasNonRed = displayList.some((c) => c.status !== "red" && !state.failedIds.has(c.adapter.id));
+    assignSequentialNames(displayList);
 
     displayList.forEach((cand) => {
       const a = cand.adapter;
       const isRed = state.failedIds.has(a.id) || cand.status === "red";
-      if (hasNonRed && isRed) return;
+      if (isRed) return;
 
       const hay = `${a.name} ${a.group || ""} ${a.lang || ""} ${a.quality || ""} ${cand.format || ""}`.toLowerCase();
       if (query && !hay.includes(query)) return;
@@ -627,7 +644,6 @@
     }
 
     const frag = document.createDocumentFragment();
-    let visibleIdx = 0;
     groups.forEach((list, groupName) => {
       const heading = document.createElement("div");
       heading.className = "source-group-title";
@@ -635,11 +651,7 @@
       frag.appendChild(heading);
 
       list.forEach((cand) => {
-        visibleIdx += 1;
-        const displayName =
-          cand.format === "third-party-embed"
-            ? `Server ${visibleIdx}`
-            : cand.adapter.name;
+        const displayName = cand.displayName || cand.adapter.name;
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "source-option";
@@ -652,11 +664,9 @@
         if (isRed) btn.classList.add("is-failed");
 
         const pingText =
-          typeof cand.latencyMs === "number" && cand.latencyMs < 9000
+          effectiveStatus === "green" && typeof cand.latencyMs === "number" && cand.latencyMs > 0 && cand.latencyMs < 9000
             ? `${cand.latencyMs}ms`
-            : effectiveStatus === "red"
-              ? "Offline"
-              : "Unverified";
+            : "Ready";
 
         const subInfo = [
           formatLabel(cand.format),
@@ -683,7 +693,7 @@
           state.failedIds.delete(cand.adapter.id);
           saveCurrentPositionBeforeSwitch();
           mountCandidate(cand, state.sessionToken);
-          notifyToast(`Switched to ${cand.adapter.name}`);
+          notifyToast(`Switched to ${cand.displayName || cand.adapter.name}`);
         });
         frag.appendChild(btn);
       });
@@ -1232,12 +1242,15 @@
 
   if (dom.nextServerBtn) {
     dom.nextServerBtn.addEventListener("click", () => {
-      const pool = sortCandidates(
-        state.candidates.filter((c) => c.resolved && c.resolved.url && c.status !== "red"),
+      const list = sortCandidates(
+        state.candidates.filter((c) => c.resolved && c.resolved.url && !state.failedIds.has(c.adapter.id) && c.status !== "red"),
         null
       );
-      const list = pool.length ? pool : state.candidates;
-      if (!list.length) return;
+      if (!list.length) {
+        notifyToast("No other working servers available.");
+        return;
+      }
+      assignSequentialNames(list);
       const curIdx = list.findIndex((c) => c.adapter.id === state.activeId);
       const nextCand = list[(curIdx + 1) % list.length];
       if (!nextCand) return;
@@ -1246,7 +1259,7 @@
       localStorage.setItem(STORAGE_SOURCE, nextCand.adapter.id);
       saveCurrentPositionBeforeSwitch();
       mountCandidate(nextCand, state.sessionToken);
-      notifyToast(`Switched to ${nextCand.adapter.name}`);
+      notifyToast(`Switched to ${nextCand.displayName || nextCand.adapter.name}`);
     });
   }
 
@@ -1302,12 +1315,8 @@
     });
   }
 
-  window.addEventListener("beforeunload", (e) => {
+  window.addEventListener("beforeunload", () => {
     reportProgress(false);
-    if (state.embedActive) {
-      e.preventDefault();
-      e.returnValue = "";
-    }
   });
 
   window.FlixivoPlayer = {
@@ -1349,6 +1358,7 @@
           showPlaybackUnavailable("No working servers are currently available for this title.");
           return;
         }
+        assignSequentialNames(ranked);
         mountCandidate(firstPlayable, token);
       } catch (_) {
         showPlaybackUnavailable("Player failed to initialize. Please refresh and try again.");
