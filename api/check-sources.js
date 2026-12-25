@@ -72,8 +72,8 @@ const SERVERS = [
   { id: "srv-60-primewire", movie: "https://primewire.tf/embed/movie?tmdb={id}", tv: "https://primewire.tf/embed/tv?tmdb={id}&season={s}&episode={e}" }
 ];
 
-const MAX_CONCURRENCY = 15;
-const PROBE_TIMEOUT_MS = 2200;
+const MAX_CONCURRENCY = 30;
+const PROBE_TIMEOUT_MS = 2500;
 
 const NOT_FOUND_PATTERNS = [
   /404\s*not\s*found/i,

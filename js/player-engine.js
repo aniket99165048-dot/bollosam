@@ -575,7 +575,7 @@
       dom.statusPill.textContent = `✓ Ad-Free Direct · ${green + yellow}/${total}`;
       dom.statusPill.className = "source-status-pill is-adfree";
     } else if (green > 0) {
-      dom.statusPill.textContent = `● ${green} Green · ${yellow} Unverified`;
+      dom.statusPill.textContent = `● ${green + yellow} Working Servers`;
       dom.statusPill.className = "source-status-pill";
     } else {
       dom.statusPill.textContent = `${total} Sources`;
@@ -611,7 +611,7 @@
     displayList.forEach((cand) => {
       const a = cand.adapter;
       const isRed = state.failedIds.has(a.id) || cand.status === "red";
-      if (state.workingOnly && hasNonRed && isRed && a.id !== state.activeId) return;
+      if (hasNonRed && isRed) return;
 
       const hay = `${a.name} ${a.group || ""} ${a.lang || ""} ${a.quality || ""} ${cand.format || ""}`.toLowerCase();
       if (query && !hay.includes(query)) return;
@@ -637,7 +637,7 @@
       list.forEach((cand) => {
         visibleIdx += 1;
         const displayName =
-          cand.format === "third-party-embed" && state.workingOnly
+          cand.format === "third-party-embed"
             ? `Server ${visibleIdx}`
             : cand.adapter.name;
         const btn = document.createElement("button");
@@ -664,13 +664,13 @@
           cand.adapter.resolution || cand.adapter.quality
         ].filter(Boolean).join(" · ");
 
-        btn.title = cand.reason || subInfo;
+        btn.title = subInfo;
         btn.innerHTML = `
           <span class="src-dot ${effectiveStatus}"></span>
           <span class="source-opt-main">
             <strong>${escapeHtml(displayName)}</strong>
             <small>${escapeHtml(subInfo)}</small>
-            ${cand.reason && effectiveStatus !== "green" ? `<em class="source-opt-reason">${escapeHtml(cand.reason)}</em>` : ""}
+            
           </span>
           <span class="source-opt-meta">${escapeHtml(pingText)}</span>
         `;
@@ -967,7 +967,7 @@
     const lowMem = isLowMemoryDevice();
 
     state.stallTimer = setTimeout(() => {
-      triggerFailover("Stream timed out", token);
+      triggerFailover("Switching server", token);
     }, stallMs);
 
     const firstSub = subtitles[0] || null;
